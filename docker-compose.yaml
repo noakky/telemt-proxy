@@ -1,0 +1,148 @@
+volumes:
+  acme: {}
+  telemt:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=4m,mode=1777"
+
+services:
+  traefik:
+    image: traefik:${TAG_TRAEFIK:-3.7.20}
+    command:
+      - --log.level=WARN
+      - --log.format=json
+      - --accesslog=true
+      - --accesslog.format=json
+      - --accesslog.fields.headers.names.Cf-Connecting-Ip=keep
+      - --accesslog.fields.headers.names.X-Forwarded-For=keep
+      - --api.dashboard=true
+      - --api.insecure=false
+      - --api.basePath=/traefik
+      - --entryPoints.http.address=:80
+      - --entryPoints.http.transport.respondingTimeouts.readTimeout=0
+      - --entryPoints.http.transport.respondingTimeouts.idleTimeout=0
+      - --entryPoints.https.address=:443
+      - --entryPoints.https.transport.respondingTimeouts.readTimeout=0
+      - --entryPoints.https.transport.respondingTimeouts.idleTimeout=0
+      - --entryPoints.https.forwardedHeaders.trustedIPs=0.0.0.0/0,::/0
+      - --providers.swarm.endpoint=unix:///var/run/docker.sock
+      - --providers.swarm.exposedbydefault=false
+      - --providers.swarm.network=traefik-public
+      - --providers.file.directory=/config
+      - --providers.file.watch=true
+      - --certificatesresolvers.le.acme.email=admin@${TELEMT_DOMAIN:?Variable not set}
+      - --certificatesresolvers.le.acme.storage=/acme/acme.json
+      - --certificatesresolvers.le.acme.httpchallenge=true
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=http
+    configs:
+      - source: traefik-general
+        target: /config/_general.yaml
+        mode: 0444
+    networks:
+      - traefik-public
+    ports:
+      - mode: host
+        target: 80
+        published: 80
+        protocol: tcp
+      - mode: host
+        target: 443
+        published: 443
+        protocol: tcp
+    volumes:
+      - acme:/acme:rw
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    deploy:
+      labels:
+        - traefik.enable=true
+        - traefik.http.middlewares.httptohttps.redirectscheme.permanent=false
+        - traefik.http.middlewares.httptohttps.redirectscheme.scheme=https
+        - traefik.http.middlewares.traefik-auth.basicauth.realm=Restricted
+        - traefik.http.middlewares.traefik-auth.basicauth.users=${TRAEFIK_AUTH:?Variable not set}
+        - traefik.http.routers.traefik-http.entrypoints=http
+        - traefik.http.routers.traefik-http.middlewares=httptohttps
+        - traefik.http.routers.traefik-http.rule=Host(`${TELEMT_DOMAIN}`)
+        - traefik.http.routers.traefik-http.service=traefik
+        - traefik.http.routers.traefik-https.entrypoints=https
+        - traefik.http.routers.traefik-https.middlewares=traefik-auth
+        - traefik.http.routers.traefik-https.rule=Host(`${TELEMT_DOMAIN}`) && PathPrefix(`/traefik`)
+        - traefik.http.routers.traefik-https.priority=200
+        - traefik.http.routers.traefik-https.service=api@internal
+        - traefik.http.routers.traefik-https.tls=true
+        - traefik.http.routers.traefik-https.tls.certresolver=le
+        - traefik.http.services.traefik.loadbalancer.server.port=8080
+      resources:
+        limits:
+          cpus: ${CPU_TRAEFIK:-0.2}
+          memory: ${MEMORY_TRAEFIK:-64m}
+
+  telemt:
+    image: ghcr.io/telemt/telemt:${TAG_TELEMT:-3.5.17}
+    command: ["/app/config.toml"]
+    configs:
+      - source: telemt
+        target: /app/config.toml
+        mode: 0444
+      - source: telemt-web
+        target: /app/web/index.html
+        mode: 0444
+    volumes:
+      - telemt:/run/telemt
+    read_only: true
+    cap_drop:
+      - ALL
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    networks:
+      - traefik-public
+    environment:
+      - RUST_LOG=${TELEMT_RUST_LOG-warn,telemt::maestro=info,telemt::network=info,telemt::links=info,telemt::config=info}
+      - TELEMT_DOMAIN=${TELEMT_DOMAIN:?Variable not set}
+      - TELEMT_TLS_DOMAIN=${TELEMT_TLS_DOMAIN:?Variable not set}
+      - TELEMT_USER_HEX=${TELEMT_USER_HEX:?Variable not set}
+      - TELEMT_WEB_PUBLIC_ADDR=${TELEMT_WEB_PUBLIC_ADDR:?Variable not set}
+    deploy:
+      update_config:
+        order: start-first
+      labels:
+        - traefik.enable=true
+        # MTProto (fake TLS): SNI = TELEMT_TLS_DOMAIN, passthrough to telemt
+        - traefik.tcp.routers.telemt.entrypoints=https
+        - traefik.tcp.routers.telemt.rule=HostSNI(`${TELEMT_TLS_DOMAIN}`)
+        - traefik.tcp.routers.telemt.tls.passthrough=true
+        - traefik.tcp.routers.telemt.service=telemt
+        - traefik.tcp.services.telemt.loadbalancer.server.port=443
+        - traefik.tcp.services.telemt.loadbalancer.serverstransport=proxyprotocolv2@file
+        - traefik.swarm.lbswarm=true
+        # WEB proxy: Host = TELEMT_DOMAIN, TLS terminated by Traefik
+        - traefik.http.routers.telemt-web.entrypoints=https
+        - traefik.http.routers.telemt-web.rule=Host(`${TELEMT_DOMAIN}`)
+        - traefik.http.routers.telemt-web.tls=true
+        - traefik.http.routers.telemt-web.tls.certresolver=le
+        - traefik.http.routers.telemt-web.service=telemt-web
+        - traefik.http.routers.telemt-web.observability.accesslogs=false
+        - traefik.http.services.telemt-web.loadbalancer.server.port=18080
+      resources:
+        limits:
+          cpus: ${CPU_TELEMT-0.5}
+          memory: ${MEMORY_TELEMT-128m}
+
+configs:
+  traefik-general:
+    name: ${PROJECT:-telemt}_traefik_${TELEMT_CONFIG_VERSION:-0}
+    file: ./traefik/_general.yaml
+  telemt:
+    name: ${PROJECT:-telemt}_config_${TELEMT_CONFIG_VERSION:-0}
+    file: ./config.toml
+    template_driver: golang
+  telemt-web:
+    name: ${PROJECT:-telemt}_web_${TELEMT_CONFIG_VERSION:-0}
+    file: ./web/index.html
+
+networks:
+  traefik-public:
+    external: true

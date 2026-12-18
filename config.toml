@@ -1,0 +1,79 @@
+[general]
+use_middle_proxy = true
+log_level = "silent"
+config_strict = true
+data_path = "/run/telemt"
+
+[general.telemetry]
+me_level = "normal"
+
+[general.modes]
+classic = false
+secure = false
+tls = true
+
+[general.links]
+show = "*"
+public_host = "{{ env "TELEMT_DOMAIN" }}"
+public_port = 443
+
+[server]
+metrics_port = 9090
+metrics_listen = "0.0.0.0:9090"
+metrics_whitelist = ["127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12"]
+proxy_protocol = true
+proxy_protocol_trusted_cidrs = ["10.0.0.0/8", "172.16.0.0/12"]
+
+[server.api]
+enabled = true
+listen = "127.0.0.1:9091"
+whitelist = ["127.0.0.1/32"]
+read_only = true
+
+[server.conntrack_control]
+inline_conntrack_control = false
+
+[[server.listeners]]
+ip = "0.0.0.0"
+
+[[server.listeners]]
+ip = "0.0.0.0"
+port = 18080
+transport = "web"
+proxy_protocol = false
+web_trusted_proxy_cidrs = ["10.0.0.0/8", "172.16.0.0/12"]
+
+[censorship]
+tls_domain = "{{ env "TELEMT_TLS_DOMAIN" }}"
+mask = true
+tls_emulation = true
+
+[access.users]
+user = "{{ env "TELEMT_USER_HEX" }}"
+
+[access.user_max_unique_ips]
+user = 75
+
+[web]
+enabled = true
+carrier = "https"
+
+# byte budgets within the 128m container limit
+[web.limits]
+max_body_readers = 4
+max_body_bytes_global = 8388608
+pending_bytes_per_session = 8388608
+pending_bytes_global = 33554432
+websocket_bytes_global = 8388608
+
+[[web.vhosts]]
+host = "{{ env "TELEMT_DOMAIN" }}"
+public_addr = "{{ env "TELEMT_WEB_PUBLIC_ADDR" }}"
+
+[web.vhosts.decoy]
+mode = "static_directory"
+directory = "/app/web"
+
+[[web.vhosts.profiles]]
+user = "user"
+secret_mode = "dd"
